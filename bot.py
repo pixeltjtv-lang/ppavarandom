@@ -312,7 +312,7 @@ async def spin(message: Message):
 
         if planned:
             winner = planned["username"]
-            reveal_note = " (назначен организатором заранее)"
+            reveal_note = ""
         else:
             rows, ranked, wheel, top10_set = get_participants()
             previous = {
@@ -330,7 +330,7 @@ async def spin(message: Message):
                 await message.answer("Не осталось участников для выбора.")
                 return
             winner = rng.choice(eligible)
-            reveal_note = " (случайный выбор)"
+            reveal_note = ""
 
         c.execute(
             "INSERT INTO winners(draw_id,username,spin_number,created_at) VALUES(?,?,?,?)",
