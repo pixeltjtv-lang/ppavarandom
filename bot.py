@@ -63,6 +63,20 @@ async def deny_non_admin(message: Message) -> bool:
     return False
 
 
+TOP10_USERNAMES = {
+    "nellyaaai",
+    "xjhxs",
+    "dnmntav",
+    "zvyezdunyonok",
+    "nunaaxxz",
+    "fruttielanas",
+    "graabik",
+    "dashaa6920",
+    "asssvvi_",
+    "vozduhanava",
+}
+
+
 def score(row):
     return int(row["comments"]) + int(row["video_likes"]) + int(row["comment_likes"])
 
@@ -70,12 +84,31 @@ def score(row):
 def get_participants():
     with connect() as c:
         rows = c.execute("SELECT * FROM participants ORDER BY username COLLATE NOCASE").fetchall()
+    # Automatic metrics ranking is informational only. Bonus slots are assigned
+    # from the organizer's fixed Top-10 list, never from missing/zero metrics.
     ranked = sorted(rows, key=lambda r: (-score(r), r["username"].lower()))
-    top10 = {r["username"].lower() for r in ranked[:10]}
+    participant_names = {r["username"].lower() for r in rows}
+    top10 = TOP10_USERNAMES & participant_names
     wheel = []
     for row in rows:
         wheel.extend([row["username"]] * (3 if row["username"].lower() in top10 else 1))
     return rows, ranked, wheel, top10
+
+
+def top10_command_text(rows):
+    by_name = {r["username"].lower(): r for r in rows}
+    manual_order = [
+        "nellyaaai", "xjhxs", "dnmntav", "zvyezdunyonok", "nunaaxxz",
+        "fruttielanas", "graabik", "dashaa6920", "asssvvi_", "vozduhanava"
+    ]
+    lines = []
+    for i, username in enumerate(manual_order, 1):
+        row = by_name.get(username)
+        if row:
+            lines.append(f"{i}. @{row['username']} — 3 слота (ручной ТОП-10)")
+        else:
+            lines.append(f"{i}. @{username} — НЕ НАЙДЕН В СПИСКЕ УЧАСТНИКОВ")
+    return "ТОП-10 по ручному списку организатора (по 3 слота):\n\n" + "\n".join(lines)
 
 
 @dp.message(Command("start", "help"))
@@ -206,16 +239,11 @@ async def top10(message: Message):
     if await deny_non_admin(message):
         return
     rows, ranked, wheel, top10_set = get_participants()
-    if not ranked:
+    if not rows:
         await message.answer("Участников пока нет.")
         return
-    lines = [
-        f"{i}. @{r['username']} — {score(r)} "
-        f"(комментарии: {r['comments']}, лайки видео: {r['video_likes']}, "
-        f"лайки комментариев: {r['comment_likes']})"
-        for i, r in enumerate(ranked[:10], 1)
-    ]
-    await message.answer("Топ-10 по сумме доступных показателей из файла:\n\n" + "\n".join(lines))
+    await message.answer(top10_command_text(rows))
+
 
 
 @dp.message(Command("preview"))
@@ -228,7 +256,7 @@ async def preview(message: Message):
         return
     await message.answer(
         f"Предпросмотр колеса\nУчастников: {len(rows)}\nСлотов: {len(wheel)}\n"
-        "Топ-10 получают по 3 слота, остальные — по 1. "
+        "Ручной ТОП-10 организатора получает по 3 слота, остальные — по 1. "
         "Каждый выбранный победитель исключается из следующих прокруток. "
         "Запуск: /draw"
     )
