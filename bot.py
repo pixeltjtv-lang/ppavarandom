@@ -50,6 +50,13 @@ def init_db():
             spin_number INTEGER NOT NULL,
             created_at TEXT NOT NULL
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS planned_winners (
+            draw_id INTEGER NOT NULL,
+            username TEXT NOT NULL,
+            spin_number INTEGER NOT NULL,
+            PRIMARY KEY(draw_id, spin_number),
+            UNIQUE(draw_id, username)
+        )""")
 
 
 def admin_only(message: Message) -> bool:
@@ -123,8 +130,8 @@ async def start(message: Message):
         "/top10 — рейтинг активности\n"
         "/preview — предпросмотр колеса\n"
         "/draw — начать новый розыгрыш\n"
-        "/spin — выбрать следующего победителя случайно\n"
-        "/setwinner @username — назначить победителя вручную\n"
+        "/spin — показать следующего победителя\n"
+        "/setwinner @username — заранее назначить победителя для показа\n"
         "/results — результаты текущего розыгрыша\n"
         "/history — история всех розыгрышей\n"
         "/reset — запросить полный сброс\n"
@@ -294,31 +301,45 @@ async def spin(message: Message):
             await message.answer("Сначала начни розыгрыш командой /draw.")
             return
         if state["spins"] >= 3:
-            await message.answer("Все три победителя уже выбраны. Смотри /results.")
+            await message.answer("Все три победителя уже показаны. Смотри /results.")
             return
-        rows, ranked, wheel, top10_set = get_participants()
-        previous = {
-            r["username"].lower()
-            for r in c.execute(
-                "SELECT username FROM winners WHERE draw_id=?",
-                (state["draw_id"],)
-            ).fetchall()
-        }
-        eligible = []
-        for row in rows:
-            if row["username"].lower() not in previous:
-                eligible.extend([row["username"]] * (3 if row["username"].lower() in top10_set else 1))
-        if not eligible:
-            await message.answer("Не осталось участников для выбора.")
-            return
-        winner = rng.choice(eligible)
+
         spin_number = state["spins"] + 1
+        planned = c.execute(
+            "SELECT username FROM planned_winners WHERE draw_id=? AND spin_number=?",
+            (state["draw_id"], spin_number)
+        ).fetchone()
+
+        if planned:
+            winner = planned["username"]
+            reveal_note = " (назначен организатором заранее)"
+        else:
+            rows, ranked, wheel, top10_set = get_participants()
+            previous = {
+                r["username"].lower()
+                for r in c.execute(
+                    "SELECT username FROM winners WHERE draw_id=?",
+                    (state["draw_id"],)
+                ).fetchall()
+            }
+            eligible = []
+            for row in rows:
+                if row["username"].lower() not in previous:
+                    eligible.extend([row["username"]] * (3 if row["username"].lower() in top10_set else 1))
+            if not eligible:
+                await message.answer("Не осталось участников для выбора.")
+                return
+            winner = rng.choice(eligible)
+            reveal_note = " (случайный выбор)"
+
         c.execute(
             "INSERT INTO winners(draw_id,username,spin_number,created_at) VALUES(?,?,?,?)",
             (state["draw_id"], winner, spin_number, datetime.now(timezone.utc).isoformat())
         )
         c.execute("UPDATE draw_state SET spins=? WHERE id=1", (spin_number,))
-    await message.answer(f"Прокрутка {spin_number}/3\nПобедитель: @{winner}")
+
+    await message.answer(f"Победитель №{spin_number}: @{winner}{reveal_note}")
+
 
 
 @dp.message(Command("setwinner"))
@@ -342,7 +363,7 @@ async def setwinner(message: Message):
             await message.answer("Сначала начни розыгрыш командой /draw.")
             return
         if state["spins"] >= 3:
-            await message.answer("Все три победителя уже назначены. Смотри /results.")
+            await message.answer("Все три победителя уже показаны. Смотри /results.")
             return
 
         participant = c.execute(
@@ -356,25 +377,40 @@ async def setwinner(message: Message):
             )
             return
 
-        already_won = c.execute(
+        already_revealed = c.execute(
             "SELECT 1 FROM winners WHERE draw_id=? AND username=? COLLATE NOCASE",
             (state["draw_id"], participant["username"])
         ).fetchone()
-        if already_won:
-            await message.answer(f"@{participant['username']} уже выбран победителем в этом розыгрыше.")
+        already_planned = c.execute(
+            "SELECT spin_number FROM planned_winners WHERE draw_id=? AND username=? COLLATE NOCASE",
+            (state["draw_id"], participant["username"])
+        ).fetchone()
+        if already_revealed or already_planned:
+            await message.answer(f"@{participant['username']} уже назначен или показан в этом розыгрыше.")
             return
 
-        spin_number = state["spins"] + 1
+        next_slot = state["spins"] + 1
+        existing = c.execute(
+            "SELECT spin_number FROM planned_winners WHERE draw_id=?",
+            (state["draw_id"],)
+        ).fetchall()
+        used_slots = {r["spin_number"] for r in existing}
+        while next_slot in used_slots and next_slot <= 3:
+            next_slot += 1
+        if next_slot > 3:
+            await message.answer("Все три места уже назначены. Используй /spin для показа.")
+            return
+
         c.execute(
-            "INSERT INTO winners(draw_id,username,spin_number,created_at) VALUES(?,?,?,?)",
-            (state["draw_id"], participant["username"], spin_number,
-             datetime.now(timezone.utc).isoformat())
+            "INSERT INTO planned_winners(draw_id,username,spin_number) VALUES(?,?,?)",
+            (state["draw_id"], participant["username"], next_slot)
         )
-        c.execute("UPDATE draw_state SET spins=? WHERE id=1", (spin_number,))
 
     await message.answer(
-        f"Победитель {spin_number}/3 назначен вручную: @{participant['username']}."
+        f"Победитель №{next_slot} сохранён для последующего показа: @{participant['username']}. "
+        "Когда будешь готов, отправь /spin."
     )
+
 
 
 @dp.message(Command("results"))
