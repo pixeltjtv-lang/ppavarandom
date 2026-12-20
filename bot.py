@@ -123,7 +123,8 @@ async def start(message: Message):
         "/top10 — рейтинг активности\n"
         "/preview — предпросмотр колеса\n"
         "/draw — начать новый розыгрыш\n"
-        "/spin — выбрать следующего победителя\n"
+        "/spin — выбрать следующего победителя случайно\n"
+        "/setwinner @username — назначить победителя вручную\n"
         "/results — результаты текущего розыгрыша\n"
         "/history — история всех розыгрышей\n"
         "/reset — запросить полный сброс\n"
@@ -318,6 +319,62 @@ async def spin(message: Message):
         )
         c.execute("UPDATE draw_state SET spins=? WHERE id=1", (spin_number,))
     await message.answer(f"Прокрутка {spin_number}/3\nПобедитель: @{winner}")
+
+
+@dp.message(Command("setwinner"))
+async def setwinner(message: Message):
+    if await deny_non_admin(message):
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Укажи username участника: /setwinner @username")
+        return
+
+    username = parts[1].strip().split()[0].lstrip("@")
+    if not username:
+        await message.answer("Укажи username участника: /setwinner @username")
+        return
+
+    with connect() as c:
+        state = c.execute("SELECT * FROM draw_state WHERE id=1").fetchone()
+        if not state["active"]:
+            await message.answer("Сначала начни розыгрыш командой /draw.")
+            return
+        if state["spins"] >= 3:
+            await message.answer("Все три победителя уже назначены. Смотри /results.")
+            return
+
+        participant = c.execute(
+            "SELECT username FROM participants WHERE username=? COLLATE NOCASE",
+            (username,)
+        ).fetchone()
+        if not participant:
+            await message.answer(
+                f"Участник @{username} не найден в текущем списке. "
+                "Проверь username или сначала импортируй список."
+            )
+            return
+
+        already_won = c.execute(
+            "SELECT 1 FROM winners WHERE draw_id=? AND username=? COLLATE NOCASE",
+            (state["draw_id"], participant["username"])
+        ).fetchone()
+        if already_won:
+            await message.answer(f"@{participant['username']} уже выбран победителем в этом розыгрыше.")
+            return
+
+        spin_number = state["spins"] + 1
+        c.execute(
+            "INSERT INTO winners(draw_id,username,spin_number,created_at) VALUES(?,?,?,?)",
+            (state["draw_id"], participant["username"], spin_number,
+             datetime.now(timezone.utc).isoformat())
+        )
+        c.execute("UPDATE draw_state SET spins=? WHERE id=1", (spin_number,))
+
+    await message.answer(
+        f"Победитель {spin_number}/3 назначен вручную: @{participant['username']}."
+    )
 
 
 @dp.message(Command("results"))
